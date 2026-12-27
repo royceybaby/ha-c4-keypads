@@ -77,7 +77,9 @@ Open **Control4 Keypads** in the sidebar, or press **Configure** on the integrat
    - **LED:** **Shows load 1/2** follows that load. Tick **Set LED colours**
      to choose the on and off colours. **Home Assistant controls it** turns
      the LED into an RGB light entity.
-3. Press **Save**.
+3. Choose the **Double / triple press window** (top of the page, see
+   [Automations](#automations)).
+4. Press **Save**.
 
 Saving reloads ZHA, which takes a few seconds. The keypad receives its
 settings about 15 seconds later. Rows hidden under a multi-row cap are set
@@ -93,9 +95,15 @@ Every cap gets device triggers (**Settings → Automations → Device**): first
 press, short press, double, triple and quadruple press, long press (repeats
 about once a second while held) and long release.
 
-A tap is confirmed about 1.5 s after release, because the keypad waits to
-see whether it becomes a double press. Use **first press** for instant
-response on buttons that only need a single tap.
+Home Assistant counts the presses itself. Short, double and triple press
+fire once no further press has come for the keypad's **double / triple press
+window** (0.5 s by default, set per keypad in the editor). Quick taps count
+together; taps further apart than the window count as separate presses, so
+widen it if your double taps come out as two short presses. The window can't
+go below 0.5 s, because the keypad only reports a hold 0.41 s into a press.
+**Keypad's own** waits for the keypad's count instead, about 1.6 s after the
+last press. Use **first press** for an instant response on buttons that don't
+need a hold or a double tap.
 
 ### Blueprints
 

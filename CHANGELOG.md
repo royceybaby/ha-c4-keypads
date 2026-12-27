@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0 — 2026-12-27
+
+- Faster short, double and triple presses. The keypad only sends its click
+  count 1.64 s after the last press, so Home Assistant now counts the presses
+  itself and fires 0.5 s after the last one. A hold still cancels the count.
+  Quirk v11.
+- Keypad editor: new **Double / triple press window** per keypad (0.5 s to
+  1.2 s, or **Keypad's own** for the old timing).
+
 ## 0.4.0 — 2026-10-11
 
 - New **Ambient light** sensor on each keypad, as a % of the sensor's range

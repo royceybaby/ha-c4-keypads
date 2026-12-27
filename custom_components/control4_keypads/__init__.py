@@ -32,6 +32,7 @@ from homeassistant.helpers.typing import ConfigType
 
 from .const import (
     BLUEPRINTS_DIR,
+    CONF_CLICK_WINDOW,
     CONF_KEYPADS,
     DOMAIN,
     LEGACY_YAML,
@@ -39,6 +40,7 @@ from .const import (
     QUIRKS_DIR,
     REQUIRED_QUIRK_VERSION,
     SHARED_LAYOUTS_ATTR,
+    SHARED_SETTINGS_ATTR,
     STORE_KEY,
     STORE_VERSION,
     ZHA_DOMAIN,
@@ -116,7 +118,8 @@ async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> Non
 
 
 def _publish_layouts(keypads: dict[str, Any] | None) -> None:
-    """Hand the layouts to the quirk in memory (see quirks/zz_c4_local_models.py).
+    """Hand the layouts and keypad settings to the quirk in memory (see
+    quirks/zz_c4_local_models.py).
 
     The store on disk is for the next start, when ZHA builds keypads before
     this integration is set up.
@@ -126,9 +129,20 @@ def _publish_layouts(keypads: dict[str, Any] | None) -> None:
     except ImportError:  # pragma: no cover - zigpy ships with ZHA
         return
     if keypads is None:
-        if hasattr(zigpy.quirks, SHARED_LAYOUTS_ATTR):
-            delattr(zigpy.quirks, SHARED_LAYOUTS_ATTR)
+        for attr in (SHARED_LAYOUTS_ATTR, SHARED_SETTINGS_ATTR):
+            if hasattr(zigpy.quirks, attr):
+                delattr(zigpy.quirks, attr)
         return
+    # Settings first: the quirk reads them whenever the layouts are there.
+    setattr(
+        zigpy.quirks,
+        SHARED_SETTINGS_ATTR,
+        {
+            str(ieee).lower(): {CONF_CLICK_WINDOW: cfg[CONF_CLICK_WINDOW]}
+            for ieee, cfg in keypads.items()
+            if CONF_CLICK_WINDOW in cfg
+        },
+    )
     setattr(
         zigpy.quirks,
         SHARED_LAYOUTS_ATTR,

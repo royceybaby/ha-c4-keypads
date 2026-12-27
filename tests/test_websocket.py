@@ -50,7 +50,10 @@ async def test_list(ws):
     assert kp["ieee"] == IEEE
     assert kp["area"] == "Front Living"
     assert kp["buttons"] is None
+    assert kp["click_window_ms"] is None
     assert res["result"]["configured"] is True
+    assert res["result"]["default_click_window_ms"] == 500
+    assert {500, 0} <= set(res["result"]["click_windows"])
 
 
 async def test_save_and_reset(hass, ws, hass_storage):
@@ -70,6 +73,9 @@ async def test_save_and_reset(hass, ws, hass_storage):
     assert kp["buttons"][1] == {"name": "Lamps", "slots": [3], "led": "load2", "led_on": "ffffff", "led_off": "000000"}
     assert hass_storage["control4_keypads"]["data"]["keypads"][IEEE]["layout"] == "2-1-2-R"
     assert quirks._control4_keypads_layouts[IEEE] == kp["buttons"]
+    # no window given: the default is stored and handed to the quirk
+    assert kp["click_window_ms"] == 500
+    assert quirks._control4_keypads_settings[IEEE] == {"click_window_ms": 500}
     assert reload.await_count == 1
 
     # saving the same again changes nothing and doesn't reload ZHA
@@ -85,7 +91,49 @@ async def test_save_and_reset(hass, ws, hass_storage):
     assert res["result"]["removed"] is True
     await hass.async_block_till_done()
     assert entry.options["keypads"] == {}
+    assert quirks._control4_keypads_settings == {}
     assert reload.await_count == 2
+
+
+async def test_save_click_window(hass, ws, hass_storage):
+    client, entry, reload, quirks = ws
+    buttons = [{"name": "A", "slots": [1, 2, 3]}, {"name": "B", "slots": [4, 5, 6]}]
+    res = await _call(client, type="control4_keypads/save", ieee=IEEE, buttons=buttons)
+    assert res["result"]["click_window_ms"] == 500
+    await hass.async_block_till_done()
+    assert reload.await_count == 1
+
+    # only the window changes: still a change, so ZHA reloads
+    res = await _call(client, type="control4_keypads/save", ieee=IEEE, buttons=buttons, click_window_ms=800)
+    assert res["success"], res
+    assert res["result"]["changed"] is True
+    assert res["result"]["click_window_ms"] == 800
+    await hass.async_block_till_done()
+    assert entry.options["keypads"][IEEE]["click_window_ms"] == 800
+    assert hass_storage["control4_keypads"]["data"]["keypads"][IEEE]["click_window_ms"] == 800
+    assert quirks._control4_keypads_settings[IEEE] == {"click_window_ms": 800}
+    assert reload.await_count == 2
+
+    # leaving it out keeps the saved window
+    res = await _call(client, type="control4_keypads/save", ieee=IEEE, buttons=buttons)
+    assert res["result"] == {"changed": False, "buttons": res["result"]["buttons"], "click_window_ms": 800}
+
+    # 0 = the keypad's own count
+    res = await _call(client, type="control4_keypads/save", ieee=IEEE, buttons=buttons, click_window_ms=0)
+    assert res["result"]["click_window_ms"] == 0
+    await hass.async_block_till_done()
+    res = await _call(client, type="control4_keypads/list")
+    assert res["result"]["keypads"][0]["click_window_ms"] == 0
+
+
+@pytest.mark.parametrize("window", [300, 2000, "fast"])
+async def test_save_bad_click_window(ws, window):
+    client, entry, *_ = ws
+    res = await _call(client, type="control4_keypads/save", ieee=IEEE,
+                      buttons=[{"name": "A", "slots": [1, 2, 3]}, {"name": "B", "slots": [4, 5, 6]}],
+                      click_window_ms=window)
+    assert not res["success"]
+    assert entry.options["keypads"] == {}
 
 
 @pytest.mark.parametrize(

@@ -14,7 +14,10 @@ from homeassistant.helpers import area_registry as ar
 
 from .const import (
     ACTIONS,
+    CLICK_WINDOW_DEFAULT_MS,
+    CLICK_WINDOWS_MS,
     CONF_BUTTONS,
+    CONF_CLICK_WINDOW,
     CONF_KEYPADS,
     CONF_LAYOUT,
     DOMAIN,
@@ -59,6 +62,7 @@ def ws_list(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg
                 "area": area.name if area else None,
                 "model": dev.model,
                 "buttons": cfg.get(CONF_BUTTONS) if cfg else None,
+                CONF_CLICK_WINDOW: cfg.get(CONF_CLICK_WINDOW) if cfg else None,
                 "firmware": info.get("firmware") or dev.sw_version,
                 "bootloader": info.get("bootloader"),
             }
@@ -71,6 +75,8 @@ def ws_list(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg
             "keypads": keypads,
             "actions": ACTIONS,
             "led_modes": LED_MODES,
+            "click_windows": CLICK_WINDOWS_MS,
+            "default_click_window_ms": CLICK_WINDOW_DEFAULT_MS,
             "quirk_loaded": module is not None,
             "configured": entry is not None,
         },
@@ -82,6 +88,7 @@ def ws_list(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg
         vol.Required("type"): f"{DOMAIN}/save",
         vol.Required("ieee"): str,
         vol.Required("buttons"): list,
+        vol.Optional(CONF_CLICK_WINDOW): vol.In(CLICK_WINDOWS_MS),
     }
 )
 @websocket_api.require_admin
@@ -103,14 +110,23 @@ def ws_save(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg
         return
     options: dict[str, Any] = copy.deepcopy(dict(entry.options))
     current = options.setdefault(CONF_KEYPADS, {}).get(ieee, {})
-    changed = current.get(CONF_BUTTONS) != buttons
-    options[CONF_KEYPADS][ieee] = {
+    click_window = msg.get(
+        CONF_CLICK_WINDOW, current.get(CONF_CLICK_WINDOW, CLICK_WINDOW_DEFAULT_MS)
+    )
+    new = {
         "name": device.name_by_user or device.name,
         CONF_LAYOUT: preset_from_buttons(buttons),
         CONF_BUTTONS: buttons,
+        CONF_CLICK_WINDOW: click_window,
     }
+    # Any difference rewrites the store, which reloads ZHA.
+    changed = current != new
+    options[CONF_KEYPADS][ieee] = new
     hass.config_entries.async_update_entry(entry, options=options)
-    connection.send_result(msg["id"], {"changed": changed, "buttons": buttons})
+    connection.send_result(
+        msg["id"],
+        {"changed": changed, "buttons": buttons, CONF_CLICK_WINDOW: click_window},
+    )
 
 
 @websocket_api.websocket_command(

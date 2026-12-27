@@ -14,9 +14,11 @@ STORE_VERSION = 1
 
 QUIRKS_DIR = Path(__file__).parent / "quirks"
 QUIRK_MODULE = "zz_c4_local_models"
-REQUIRED_QUIRK_VERSION = 10
+REQUIRED_QUIRK_VERSION = 11
 # Attribute on zigpy.quirks where the current layouts are shared with the quirk
 SHARED_LAYOUTS_ATTR = "_control4_keypads_layouts"
+# ...the keypad-wide settings ({ieee: {"click_window_ms": n}})
+SHARED_SETTINGS_ATTR = "_control4_keypads_settings"
 # ...and where the quirk shares firmware / bootloader versions it has read
 SHARED_INFO_ATTR = "_control4_keypads_info"
 
@@ -55,9 +57,18 @@ LED_MODES = [KEEP, "ha", "load1", "load2"]
 
 DEFAULT_FULL_RANGE_MS = 4000
 
+# How long HA waits after a press for another before firing short / double /
+# triple press. The keypad's own count comes 1.64 s after the last press; its
+# hold starts 0.41 s in, so the window can't be shorter than that. 0 = use the
+# keypad's own count. Kept in step with quirks/c4_click_counter.py.
+CLICK_WINDOW_DEFAULT_MS = 500
+CLICK_WINDOW_KEYPAD = 0
+CLICK_WINDOWS_MS = [500, 600, 800, 1000, 1200, CLICK_WINDOW_KEYPAD]
+
 CONF_KEYPADS = "keypads"
 CONF_BUTTONS = "buttons"
 CONF_LAYOUT = "layout"
+CONF_CLICK_WINDOW = "click_window_ms"
 CONF_DEVICE = "device"
 
 SERVICE_START_DIMMING = "start_dimming"

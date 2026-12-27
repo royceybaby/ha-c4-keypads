@@ -22,6 +22,15 @@ const LED_LABELS = {
   load2: "Shows load 2",
 };
 const SIZE_LABELS = { 1: "Single", 2: "Double", 3: "Triple" };
+const CLICK_WINDOW_HELP =
+  "How long Home Assistant waits after a press for another one before it fires short, double or triple press. "
+  + "Shorter is faster; taps further apart than this count as separate presses.";
+
+// 500 -> "0.5 s"; 0 -> the keypad's own count.
+function clickWindowLabel(ms, def) {
+  if (!ms) return "Keypad's own (about 1.6 s)";
+  return `${ms / 1000} s${ms === def ? " (default)" : ""}`;
+}
 
 const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -172,6 +181,8 @@ class Control4KeypadsPanel extends HTMLElement {
     this._ieee = null;
     this._caps = null;
     this._savedJson = null;
+    this._clickWindow = null;
+    this._savedClickWindow = null;
     this._focus = 1;
     this._msg = null;
     this._busy = false;
@@ -213,13 +224,16 @@ class Control4KeypadsPanel extends HTMLElement {
     const kp = this._keypad();
     this._caps = capsFromButtons(kp?.buttons);
     this._savedJson = kp?.buttons ? JSON.stringify(buttonsFromCaps(capsFromButtons(kp.buttons))) : null;
+    this._clickWindow = kp?.click_window_ms ?? this._data?.default_click_window_ms ?? 500;
+    this._savedClickWindow = this._clickWindow;
     this._focus = 1;
     this._confirmReset = false;
   }
 
   get _dirty() {
     if (!this._caps) return false;
-    return JSON.stringify(buttonsFromCaps(this._caps)) !== this._savedJson;
+    return JSON.stringify(buttonsFromCaps(this._caps)) !== this._savedJson
+      || this._clickWindow !== this._savedClickWindow;
   }
 
   _capAt(row) { return this._caps.find((c) => row >= c.start && row < c.start + c.size); }
@@ -257,12 +271,17 @@ class Control4KeypadsPanel extends HTMLElement {
       `<div class="notice">ZHA isn't loading the Control4 quirks from this integration, so these settings won't reach the keypad. See Settings → System → Repairs.</div>`;
     const options = d.keypads.map((k) =>
       `<option value="${esc(k.ieee)}" ${k.ieee === this._ieee ? "selected" : ""}>${esc(k.area ? `${k.area} – ${k.name}` : k.name)}</option>`).join("");
+    const def = d.default_click_window_ms;
+    const windows = (d.click_windows || [def]).map((ms) =>
+      `<option value="${ms}" ${ms === this._clickWindow ? "selected" : ""}>${esc(clickWindowLabel(ms, def))}</option>`).join("");
     const rows = [];
     for (let r = 1; r <= ROWS; r++) rows.push(this._renderRow(r));
     return `${notice}
       <div class="card top">
         <div class="field" style="min-width:260px;flex:1;max-width:420px"><label>Keypad</label>
           <select id="keypad" ${this._dirty ? "disabled" : ""}>${options}</select></div>
+        <div class="field" style="min-width:200px" title="${esc(CLICK_WINDOW_HELP)}"><label>Double / triple press window</label>
+          <select id="clickwin">${windows}</select></div>
         <div class="meta">${esc(kp.model)} · ${esc(kp.ieee)}${kp.firmware ? ` · firmware ${esc(kp.firmware)}` : ""}${kp.bootloader ? `<span title="Bootloader"> · bootloader ${esc(kp.bootloader)}</span>` : ""}${kp.buttons ? "" : " · not configured yet (showing the default layout)"}</div>
         <div class="devlink"><a class="link" id="devlink" href="/config/devices/device/${encodeURIComponent(kp.device_id)}">Open device page →</a></div>
       </div>
@@ -397,6 +416,12 @@ class Control4KeypadsPanel extends HTMLElement {
       this._render();
       return;
     }
+    if (t.id === "clickwin") {
+      this._clickWindow = Number(t.value);
+      this._msg = null;
+      this._refreshPartial();
+      return;
+    }
     const field = t.dataset?.field;
     if (!field || field === "name") return;
     const start = Number(t.dataset.start);
@@ -449,10 +474,14 @@ class Control4KeypadsPanel extends HTMLElement {
     if (new Set(names).size !== names.length) { this._msg = { type: "err", text: "Each cap needs a different name." }; return this._refreshPartial(); }
     this._busy = true; this._refreshPartial();
     try {
-      const res = await this._hass.callWS({ type: "control4_keypads/save", ieee: this._ieee, buttons });
+      const res = await this._hass.callWS({
+        type: "control4_keypads/save", ieee: this._ieee, buttons, click_window_ms: this._clickWindow,
+      });
       const kp = this._keypad();
       kp.buttons = res.buttons;
+      kp.click_window_ms = res.click_window_ms;
       this._savedJson = JSON.stringify(buttonsFromCaps(capsFromButtons(res.buttons)));
+      this._savedClickWindow = res.click_window_ms;
       this._msg = res.changed
         ? { type: "ok", text: "Saved. ZHA is reloading; the keypad gets its new settings in about 15 seconds." }
         : { type: "ok", text: "Saved (no changes)." };
@@ -469,6 +498,7 @@ class Control4KeypadsPanel extends HTMLElement {
     try {
       await this._hass.callWS({ type: "control4_keypads/reset", ieee: this._ieee });
       this._keypad().buttons = null;
+      this._keypad().click_window_ms = null;
       this._selectKeypad(this._ieee);
       this._msg = { type: "ok", text: "Settings forgotten. The keypad uses the default layout after ZHA reloads." };
     } catch (err) {
@@ -485,5 +515,5 @@ if (!customElements.get("control4-keypads-panel")) {
 
 // For tests (node): expose the pure helpers.
 if (typeof globalThis !== "undefined") {
-  globalThis.__c4kp = { normalize, capsFromButtons, buttonsFromCaps, defaultCaps };
+  globalThis.__c4kp = { normalize, capsFromButtons, buttonsFromCaps, defaultCaps, clickWindowLabel };
 }

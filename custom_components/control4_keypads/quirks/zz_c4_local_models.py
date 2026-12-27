@@ -1,4 +1,4 @@
-"""Control4 Keypads — SDAPD240 quirk (part of the "Control4 Keypads" integration) — v10.
+"""Control4 Keypads — SDAPD240 quirk (part of the "Control4 Keypads" integration) — v11.
 
 C4-SDAPD240  Control4 "Keypad Dual Load Dimmer"
              (Control4 driver: control4_lights_gen3_dualload, combo_dual_dimmer.c4i)
@@ -16,8 +16,20 @@ Confirmed on Royce's unit (fw 1.0.97), 2026-10-08/09:
   Buttons (ids top to bottom; factory default: 0-2 drive load 1, 3-6 load 2)
     0x00 button_1   0x01 button_2   0x02 button_3   0x03 button_4
     0x04 button_5   0x05 rocker_up (right)          0x06 rocker_down (left)
-    Press:  sa c4.dmx.bp <id>, then sa c4.dmx.sc <id>
-    Clicks: sa c4.dmx.cc <id> <count>  (~1.5 s after release)
+    Press:  sa c4.dmx.bp <id> at once (then sa c4.dmx.sc <id> if the button
+            acts on a load); nothing is sent when a tap is released
+    Clicks: sa c4.dmx.cc <id> <count>, 1.64 s after the LAST press
+    Hold:   sa c4.dmx.hc <id> 0.41 s into the press, then about every 1 s;
+            sa c4.dmx.he <id> on release; no click count follows
+            (timings measured on fw 5.0.5, 2026-12-27)
+
+Click counting (v11)
+  Waiting for c4.dmx.cc made every short press 1.6 s late, so HA counts the
+  presses itself (c4_click_counter.py) and fires short / double / triple
+  press once no press has come for the keypad's click window (per keypad,
+  set in the editor, default 0.5 s; it must stay above the 0.41 s hold
+  threshold). The keypad's own c4.dmx.cc is then ignored. Window 0 keeps
+  the old behaviour (fire on c4.dmx.cc).
 
 Button layout (v4)
   The keypad has 6 vertical slots; caps can span several slots. A multi-slot
@@ -78,6 +90,12 @@ if _QUIRK_DIR not in sys.path:
     sys.path.insert(0, _QUIRK_DIR)
 
 import zigpy.types as t  # noqa: E402
+from c4_click_counter import (  # noqa: E402
+    DEFAULT_CLICK_WINDOW_MS,
+    KEYPAD_CLICK_TIMING,
+    ClickCounter,
+    clean_window_ms,
+)
 from zigpy.profiles import zha  # noqa: E402
 from zigpy.quirks import CustomCluster  # noqa: E402
 from zigpy.zcl import foundation  # noqa: E402
@@ -179,7 +197,7 @@ def _pct_to_zcl(level_pct: int) -> int:
     return round(level_pct * 254 / 100)
 
 
-QUIRK_VERSION = 10
+QUIRK_VERSION = 11
 
 
 def _config_dir() -> str:
@@ -209,7 +227,8 @@ DEFAULT_LAYOUT = [
 # ---------------------------------------------------------------------------
 
 def _load_store_file():
-    """Read the integration's store -> {ieee_lower: [button dicts]} or None."""
+    """Read the integration's store -> ({ieee: [button dicts]}, {ieee: settings})
+    or None. Settings are the keypad-wide values (click_window_ms)."""
     if not os.path.exists(STORE_FILE):
         return None
     try:
@@ -221,21 +240,25 @@ def _load_store_file():
     except Exception as e:  # noqa: BLE001
         _LOGGER.error("C4 layout: could not read %s: %s", STORE_FILE, e)
         return None
-    out = {}
+    out, settings = {}, {}
     for ieee, entry in keypads.items():
+        key = str(ieee).strip().lower()
         buttons = entry.get("buttons") if isinstance(entry, dict) else entry
         if isinstance(buttons, list):
-            out[str(ieee).strip().lower()] = buttons
-    return out
+            out[key] = buttons
+        if isinstance(entry, dict) and "click_window_ms" in entry:
+            settings[key] = {"click_window_ms": entry["click_window_ms"]}
+    return out, settings
 
 
 def _read_layouts_from_disk() -> tuple:
-    """(layouts, source) from the store, else c4_keypads.yaml. Called at
-    import (ZHA imports quirks in an executor thread), never in the loop."""
-    layouts = _load_store_file()
-    if layouts is not None:
-        return layouts, "Control4 Keypads store"
-    return _load_layout_file(), "c4_keypads.yaml"
+    """(layouts, settings, source) from the store, else c4_keypads.yaml.
+    Called at import (ZHA imports quirks in an executor thread), never in
+    the loop."""
+    store = _load_store_file()
+    if store is not None:
+        return store[0], store[1], "Control4 Keypads store"
+    return _load_layout_file(), {}, "c4_keypads.yaml"
 
 
 # The integration publishes the current layouts on zigpy.quirks (a module ZHA
@@ -243,6 +266,8 @@ def _read_layouts_from_disk() -> tuple:
 # up even through quirk classes held by c4_hooks' patches from an earlier
 # import, and without file I/O in the event loop.
 _SHARED_ATTR = "_control4_keypads_layouts"
+# ...and the keypad-wide settings ({ieee: {"click_window_ms": n}})
+_SHARED_SETTINGS_ATTR = "_control4_keypads_settings"
 
 
 def _load_layouts() -> tuple:
@@ -276,7 +301,28 @@ def _load_layout_file() -> dict:
     return out
 
 
-_DISK_LAYOUTS, _DISK_SOURCE = _read_layouts_from_disk()
+_DISK_LAYOUTS, _DISK_SETTINGS, _DISK_SOURCE = _read_layouts_from_disk()
+
+
+def _click_window_ms(ieee: str) -> int:
+    """This keypad's click window in ms (0 = use the keypad's own count)."""
+    import zigpy.quirks
+
+    if isinstance(getattr(zigpy.quirks, _SHARED_ATTR, None), dict):
+        # Same source as the layouts: what the integration published.
+        settings = getattr(zigpy.quirks, _SHARED_SETTINGS_ATTR, None) or {}
+    else:
+        settings = _DISK_SETTINGS
+    raw = (settings.get(str(ieee).lower()) or {}).get(
+        "click_window_ms", DEFAULT_CLICK_WINDOW_MS
+    )
+    value = clean_window_ms(raw)
+    if str(value) != str(raw):
+        _LOGGER.warning(
+            "C4 layout [%s]: click window %r ms not usable, using %d ms",
+            ieee, raw, value,
+        )
+    return value
 
 
 def _hex_rgb(value, field, ieee, name):
@@ -403,6 +449,9 @@ def _resolve_layout(ieee: str) -> dict:
 # Button / state cluster (EP197)
 # ---------------------------------------------------------------------------
 
+_CLICK_ACTIONS = {1: SHORT_PRESS, 2: DOUBLE_PRESS, 3: TRIPLE_PRESS}
+
+
 class C4SDAPD240ButtonCluster(C4DimmerButtonCluster):
     """APD120 button cluster, re-mapped for the SDAPD240's 7 buttons + 2 loads."""
 
@@ -501,6 +550,57 @@ class C4SDAPD240ButtonCluster(C4DimmerButtonCluster):
         # State comes from c4.dmx.ls for both loads; the APD120 logic here
         # (id 1 = on, id 5 = off) does not apply to this keypad.
         return
+
+    # -- click counting (v11, see the module docstring) ----------------------
+
+    def _click_counter(self):
+        """This keypad's ClickCounter, or None to use the keypad's own count."""
+        counter = getattr(self, "_c4_clicks", None)
+        if counter is not None:
+            return counter
+        window_ms = getattr(
+            self.endpoint.device, "_c4_click_window_ms", DEFAULT_CLICK_WINDOW_MS
+        )
+        if window_ms == KEYPAD_CLICK_TIMING:
+            return None
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return None  # not in the event loop: can't run timers
+        self._c4_clicks = ClickCounter(window_ms / 1000, self._on_clicks)
+        return self._c4_clicks
+
+    def _handle_button_event(self, namespace, button, extra=None):
+        code = namespace.split(".")[-1] if namespace else ""
+        counter = self._click_counter() if code in ("bp", "hc", "cc") else None
+        if counter is not None:
+            if code == "cc":
+                _LOGGER.debug(
+                    "C4 SDAPD240: keypad counted %s click(s) on %s; already "
+                    "counted in HA", extra, button,
+                )
+                return
+            try:
+                button_id = int(button, 16)
+            except (TypeError, ValueError):
+                button_id = None
+            if button_id is not None:
+                if code == "bp":
+                    counter.press(button_id)
+                elif counter.hold(button_id):
+                    _LOGGER.debug(
+                        "C4 SDAPD240: 0x%02x held, click count dropped", button_id
+                    )
+        # "press" (bp), long press (hc) and long release (he) fire as before.
+        super()._handle_button_event(namespace, button, extra)
+
+    def _on_clicks(self, button_id, count):
+        action = _CLICK_ACTIONS.get(count, QUADRUPLE_PRESS)
+        button_name = self.BUTTON_MAP.get(button_id, f"button_{button_id:#04x}")
+        _LOGGER.debug(
+            "C4 SDAPD240: %s pressed %d time(s) -> %s", button_name, count, action
+        )
+        self._fire_button_zha_event(action, button_id, button_name)
 
     def _fire_button_zha_event(self, action, button_id, button_name):
         layout = getattr(self.endpoint.device, "_c4_buttons", None) or {}
@@ -921,6 +1021,8 @@ else:
         def __init__(self, application, ieee, nwk, replaces):
             buttons = _resolve_layout(str(ieee))
             self._c4_buttons = buttons
+            # Read by C4SDAPD240ButtonCluster's click counting.
+            self._c4_click_window_ms = _click_window_ms(str(ieee))
             # zigpy's CustomDevice reads self.replacement while building
             # endpoints, so an instance attribute gives a per-keypad layout.
             self.replacement = _build_replacement(buttons)
@@ -941,7 +1043,7 @@ else:
 
     _C4_MODEL_QUIRK_MAP["C4-SDAPD240"] = Control4SDAPD240
     _LOGGER.warning(
-        "C4 local: C4-SDAPD240 registered as %s v10 (2 loads, configurable "
-        "buttons/actions/LEDs from %s, raw EP %d)",
+        "C4 local: C4-SDAPD240 registered as %s v11 (2 loads, configurable "
+        "buttons/actions/LEDs, click counting in HA, from %s, raw EP %d)",
         Control4SDAPD240.__name__, STORE_FILE, C4_RAW_CMD_EP,
     )
